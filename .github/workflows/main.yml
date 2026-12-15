@@ -1,4 +1,5 @@
 name: Build JARVIS APK
+
 on:
   workflow_dispatch:
   push:
@@ -12,110 +13,138 @@ jobs:
   build:
     name: Build JARVIS Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
+
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # 2. Install Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages
+      # 4. Install Android SDK packages
+      - name: Install Android SDK
         run: |
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Locate and extract JARVIS project
-        id: verify
+      # 5. Find and extract JARVIS project
+      - name: Locate JARVIS project
+        id: locate
         shell: bash
         run: |
           set -e
 
-          echo "Searching for JARVIS Android project..."
+          echo "Searching for Android project..."
 
-          PROJECT_DIR=""
+          SETTINGS=$(find . -type f \
+            -name settings.gradle.kts \
+            -not -path './.git/*' \
+            -print -quit)
 
-          # First check whether project files already exist.
-          SETTINGS=$(find . -type f -name settings.gradle.kts \
-            -not -path './.git/*' -print -quit)
-
-          # If not found, search ZIP files and extract them.
           if [ -z "$SETTINGS" ]; then
-            echo "Project files not found. Searching ZIP files..."
+
+            echo "Searching for project ZIP..."
 
             mkdir -p extracted
 
-            ZIP=$(find . -type f -name '*.zip' \
-              -not -path './.git/*' -print -quit)
+            ZIP=$(find . -type f \
+              -name '*.zip' \
+              -not -path './.git/*' \
+              -print -quit)
 
             if [ -z "$ZIP" ]; then
-              echo "ERROR: No Android project or project ZIP found."
-              echo "Upload the JARVIS project ZIP to your repository."
+              echo "ERROR: No Android project or ZIP found."
               exit 1
             fi
 
             unzip -o "$ZIP" -d extracted
 
             SETTINGS=$(find extracted -type f \
-              -name settings.gradle.kts -print -quit)
+              -name settings.gradle.kts \
+              -print -quit)
           fi
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle.kts was not found."
+            echo "ERROR: Android Gradle project not found."
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
 
-          echo "Project directory: $PROJECT_DIR"
-
           test -f "$PROJECT_DIR/build.gradle.kts"
           test -f "$PROJECT_DIR/app/build.gradle.kts"
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-          echo "All required project files found!"
+          echo "Project found: $PROJECT_DIR"
+
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Install Gradle
+      # 6. Automatically fix Java and Kotlin JVM targets
+      - name: Fix Java and Kotlin compatibility
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
         run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip
-          unzip -q gradle-8.9-bin.zip -d "$HOME"
-          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
+          python3 <<'PY'
+          from pathlib import Path
+          import re
 
-      - name: Build JARVIS APK
-        working-directory: ${{ steps.verify.outputs.project_dir }}
-        run: |
-          gradle --no-daemon \
-            --max-workers=2 \
-            --stacktrace \
-            -Dorg.gradle.parallel=false \
-            assembleDebug
+          path = Path("app/build.gradle.kts")
+          content = path.read_text()
 
-      - name: Verify APK
-        working-directory: ${{ steps.verify.outputs.project_dir }}
-        run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          # Remove existing Java/Kotlin compatibility blocks
+          content = re.sub(
+              r'(?ms)^\s*compileOptions\s*\{.*?^\s*\}\s*',
+              '',
+              content
+          )
 
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
+          content = re.sub(
+              r'(?ms)^\s*kotlinOptions\s*\{.*?^\s*\}\s*',
+              '',
+              content
+          )
 
-          ls -lh "$APK"
+          # Insert matching Java 17 and Kotlin 17 settings
+          settings = """
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
 
-      - name: Upload JARVIS APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-Android-APK
-          path: ${{ steps.verify.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          """
+
+          match = re.search(r'\bandroid\s*\{', content)
+
+          if not match:
+              raise SystemExit("ERROR: android block not found.")
+
+          position = match.end()
+          content = content[:position] + "\n" + settings + content[position:]
+
+          path.write_text(content)
+
+          print("Java target: 17")
+          print("Kotlin target: 17")
+          print("Compatibility settings updated successfully.")
+          PY
+
+      # 7. Install Gradle
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with
