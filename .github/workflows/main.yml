@@ -11,55 +11,89 @@ permissions:
 
 jobs:
   build:
-    name: Compile JARVIS Android APK
+    name: Build JARVIS Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
-      # Download source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Install Java
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # Install Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      # Install Android SDK components
-      - name: Install SDK packages
+      - name: Install Android SDK packages
         run: |
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      # Install Gradle 8.9
+      - name: Locate and extract JARVIS project
+        id: verify
+        shell: bash
+        run: |
+          set -e
+
+          echo "Searching for JARVIS Android project..."
+
+          PROJECT_DIR=""
+
+          # First check whether project files already exist.
+          SETTINGS=$(find . -type f -name settings.gradle.kts \
+            -not -path './.git/*' -print -quit)
+
+          # If not found, search ZIP files and extract them.
+          if [ -z "$SETTINGS" ]; then
+            echo "Project files not found. Searching ZIP files..."
+
+            mkdir -p extracted
+
+            ZIP=$(find . -type f -name '*.zip' \
+              -not -path './.git/*' -print -quit)
+
+            if [ -z "$ZIP" ]; then
+              echo "ERROR: No Android project or project ZIP found."
+              echo "Upload the JARVIS project ZIP to your repository."
+              exit 1
+            fi
+
+            unzip -o "$ZIP" -d extracted
+
+            SETTINGS=$(find extracted -type f \
+              -name settings.gradle.kts -print -quit)
+          fi
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle.kts was not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "Project directory: $PROJECT_DIR"
+
+          test -f "$PROJECT_DIR/build.gradle.kts"
+          test -f "$PROJECT_DIR/app/build.gradle.kts"
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+
+          echo "All required project files found!"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Install Gradle
         run: |
           wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip
-          unzip -q gradle-8.9-bin.zip -d $HOME
-          echo "$HOME/gradle-8.9/bin" >> $GITHUB_PATH
+          unzip -q gradle-8.9-bin.zip -d "$HOME"
+          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
 
-      # Verify project structure
-      - name: Verify JARVIS project
-        run: |
-          echo "Checking project files..."
-
-          test -f settings.gradle.kts
-          test -f build.gradle.kts
-          test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-
-          echo "Project structure verified!"
-
-      # Compile APK
       - name: Build JARVIS APK
+        working-directory: ${{ steps.verify.outputs.project_dir }}
         run: |
           gradle --no-daemon \
             --max-workers=2 \
@@ -67,23 +101,22 @@ jobs:
             -Dorg.gradle.parallel=false \
             assembleDebug
 
-      # Verify APK
       - name: Verify APK
+        working-directory: ${{ steps.verify.outputs.project_dir }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "APK not generated!"
+            echo "ERROR: APK was not generated."
             exit 1
           fi
 
           ls -lh "$APK"
 
-      # Upload APK
       - name: Upload JARVIS APK
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.verify.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
