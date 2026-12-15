@@ -1,0 +1,116 @@
+name: Build JARVIS APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build JARVIS Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout JARVIS project
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Verify JARVIS project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking project files..."
+
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+
+          echo "Checking Java and Kotlin compatibility..."
+
+          grep -q 'sourceCompatibility = JavaVersion.VERSION_17' app/build.gradle.kts
+          grep -q 'targetCompatibility = JavaVersion.VERSION_17' app/build.gradle.kts
+          grep -q 'jvmTarget = "17"' app/build.gradle.kts
+
+          echo "All project checks passed."
+
+      - name: Build JARVIS APK
+        shell: bash
+        run: |
+          set +e
+
+          for attempt in 1 2 3 4; do
+            echo "================================"
+            echo "BUILD ATTEMPT $attempt OF 4"
+            echo "================================"
+
+            gradle --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.parallel=false :app:assembleDebug
+
+            result=$?
+
+            if [ "$result" -eq 0 ]; then
+              echo "JARVIS APK BUILD SUCCESSFUL!"
+              exit 0
+            fi
+
+            echo "Build failed with exit code $result."
+
+            if [ "$attempt" -lt 4 ]; then
+              wait_seconds=$((attempt * 45))
+              echo "Waiting $wait_seconds seconds before retry..."
+              sleep "$wait_seconds"
+            fi
+          done
+
+          echo "All build attempts failed."
+          exit 1
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated:"
+          ls -lh "$APK"
+
+      - name: Upload JARVIS APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Android-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
